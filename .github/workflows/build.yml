@@ -1,0 +1,110 @@
+# Builds TachiyomiSY with Josh's change every time upstream publishes a release.
+# If the change no longer fits the new release, nothing is published: the last good
+# build stays installed, and an issue explains what broke.
+name: Build TachiyomiSY (Josh)
+
+on:
+  schedule:
+    - cron: "0 20 * * *" # 4 AM Manila
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  UPSTREAM: jobobby04/TachiyomiSY
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get this repo (holds the change)
+        uses: actions/checkout@v4
+        with:
+          path: tools
+
+      - name: Find the newest upstream release
+        id: up
+        run: |
+          tag=$(gh release view --repo "$UPSTREAM" --json tagName -q .tagName)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag-josh" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Already built $tag"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Get upstream at that release
+        if: steps.up.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM }}
+          ref: ${{ steps.up.outputs.tag }}
+          path: sy
+
+      - name: Apply Josh's change
+        if: steps.up.outputs.skip != 'true'
+        run: python3 tools/josh/apply.py sy
+
+      - name: Use the JDK upstream uses
+        if: steps.up.outputs.skip != 'true'
+        id: jdk
+        run: echo "version=$(grep -m1 -oP 'java-version:\s*\K\d+' sy/.github/workflows/build_push.yml || echo 21)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        if: steps.up.outputs.skip != 'true'
+        with:
+          distribution: temurin
+          java-version: ${{ steps.jdk.outputs.version }}
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.up.outputs.skip != 'true'
+
+      # The "foss" build needs no Google or Firebase keys, has no built-in updater, and installs
+      # next to the official app (package eu.kanade.tachiyomi.sy.foss), so nothing gets replaced.
+      - name: Build
+        if: steps.up.outputs.skip != 'true'
+        working-directory: sy
+        run: ./gradlew assembleFoss
+
+      - name: Sign
+        if: steps.up.outputs.skip != 'true'
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          test -n "$SIGNING_KEY" || { echo "::error::Add the SIGNING_KEY, KEY_ALIAS and KEY_PASSWORD secrets (see README)"; exit 1; }
+          echo "$SIGNING_KEY" | base64 -d > key.jks
+          apksigner=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)/apksigner
+          apk=$(find sy/app/build/outputs/apk/foss -name '*universal*.apk' | head -1)
+          test -n "$apk" || apk=$(find sy/app/build/outputs/apk/foss -name '*.apk' | head -1)
+          "$apksigner" sign --ks key.jks --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEY_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out "TachiyomiSY-josh-${{ steps.up.outputs.tag }}.apk" "$apk"
+          rm key.jks
+
+      - name: Publish
+        if: steps.up.outputs.skip != 'true'
+        run: |
+          gh release create "${{ steps.up.outputs.tag }}-josh" TachiyomiSY-josh-*.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "TachiyomiSY ${{ steps.up.outputs.tag }} + sync on leaving reader" \
+            --notes "Upstream: https://github.com/$UPSTREAM/releases/tag/${{ steps.up.outputs.tag }}"
+
+      - name: Report a broken update
+        if: failure()
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "Build for ${{ steps.up.outputs.tag }} failed" \
+            --body "Nothing was published, so your phone keeps the last good build. Log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+      # GitHub pauses scheduled workflows after 60 days without commits. This keeps it on.
+      - name: Keep the schedule alive
+        if: always()
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/enable" || true
