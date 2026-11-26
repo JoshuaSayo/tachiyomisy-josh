@@ -13,7 +13,21 @@ import sys
 from pathlib import Path
 
 MARK = "// Josh: sync on leaving reader"
-path = Path(sys.argv[1] if len(sys.argv) > 1 else ".") / "app/src/main/java/eu/kanade/tachiyomi/ui/reader/ReaderViewModel.kt"
+root = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
+
+# Older releases (1.13.2) pin FlexibleAdapter to a JitPack build that JitPack can no longer
+# produce, so the build can't download it. Upstream master uses the same library from Maven
+# Central (same package, same API); point old releases there too.
+libs = root / "gradle/libs.versions.toml"
+if libs.exists():
+    toml = libs.read_text()
+    fixed = toml.replace('"com.github.arkon.FlexibleAdapter:flexible-adapter"', '"eu.davidea:flexible-adapter"')
+    fixed = re.sub(r'^flexibleAdapter = "c8013533"$', 'flexibleAdapter = "5.1.0"', fixed, flags=re.M)
+    if fixed != toml:
+        libs.write_text(fixed)
+        print("FlexibleAdapter: using eu.davidea:flexible-adapter:5.1.0 from Maven Central")
+
+path = root / "app/src/main/java/eu/kanade/tachiyomi/ui/reader/ReaderViewModel.kt"
 src = path.read_text()
 
 if MARK in src:
