@@ -1,6 +1,6 @@
 # TachiyomiSY with sync on leaving reader
 
-Every night this repo checks for a new TachiyomiSY release. When there is one, it adds one change and publishes an APK here. Your phone updates from these releases with Obtainium.
+Every night this repo checks for a new TachiyomiSY preview (SY 1.13.2 stable fails to restore backups with "database is locked"; previews fix it). When there is one, it adds one change and publishes an APK here. Your phone updates from these releases with Obtainium.
 
 The change: when you leave the reader (back, home, or screen off), TachiyomiSY syncs right away, so your laptop gets the exact page. It runs when "Sync on chapter read" is on. See `josh/apply.py`.
 

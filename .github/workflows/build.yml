@@ -30,22 +30,32 @@ jobs:
         with:
           path: tools
 
-      - name: Find the newest upstream release
+      # Follows SY's preview builds: 1.13.2 (the last stable release) can't restore backups
+      # ("database is locked"), which upstream fixed only in previews. Each preview release
+      # names the TachiyomiSY commit it was built from at the end of its compare link.
+      - name: Find the newest upstream preview
         id: up
         run: |
-          tag=$(gh release view --repo "$UPSTREAM" --json tagName -q .tagName)
+          rel=$(gh release view --repo jobobby04/TachiyomiSYPreview --json tagName,body)
+          n=$(jq -r .tagName <<<"$rel")
+          sha=$(jq -r .body <<<"$rel" | grep -oP 'compare/[0-9a-f]+\.\.\.\K[0-9a-f]+' | head -1)
+          test -n "$sha" || { echo "::error::Preview $n doesn't name its commit"; exit 1; }
+          sha=$(gh api "repos/$UPSTREAM/commits/$sha" --jq .sha)  # checkout needs the full id
+          tag="p$n"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Preview $n = TachiyomiSY $sha"
           if gh release view "$tag-josh" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Already built $tag"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Get upstream at that release
+      - name: Get upstream at that commit
         if: steps.up.outputs.skip != 'true'
         uses: actions/checkout@v4
         with:
           repository: ${{ env.UPSTREAM }}
-          ref: ${{ steps.up.outputs.tag }}
+          ref: ${{ steps.up.outputs.sha }}
           path: sy
 
       - name: Apply Josh's change
@@ -55,7 +65,7 @@ jobs:
       - name: Use the JDK upstream uses
         if: steps.up.outputs.skip != 'true'
         id: jdk
-        run: echo "version=$(grep -m1 -oP 'java-version:\s*\K\d+' sy/.github/workflows/build_push.yml || echo 21)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(grep -hoP 'java-version:\s*\K\d+' sy/.github/workflows/build_push_preview.yml sy/.github/workflows/build_push.yml 2>/dev/null | head -1 || echo 25)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v4
         if: steps.up.outputs.skip != 'true'
@@ -94,8 +104,8 @@ jobs:
         run: |
           gh release create "${{ steps.up.outputs.tag }}-josh" TachiyomiSY-josh-*.apk \
             --repo "$GITHUB_REPOSITORY" \
-            --title "TachiyomiSY ${{ steps.up.outputs.tag }} + sync on leaving reader" \
-            --notes "Upstream: https://github.com/$UPSTREAM/releases/tag/${{ steps.up.outputs.tag }}"
+            --title "TachiyomiSY preview ${{ steps.up.outputs.tag }} + sync on leaving reader" \
+            --notes "Upstream commit: https://github.com/$UPSTREAM/commit/${{ steps.up.outputs.sha }}"
 
       - name: Report a broken update
         if: failure()
